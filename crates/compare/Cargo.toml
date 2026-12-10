@@ -1,0 +1,26 @@
+[package]
+name = "pasmatch-compare"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+repository = "https://github.com/pakompom/pasmatch"
+license.workspace = true
+
+[dependencies]
+pasmatch = { path = "../.." }
+anyhow = "1"
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+sha2 = "0.10"
+serde = { version = "1", features = ["derive"] }
+regex = "1"
+encoding_rs = "0.8"
+rayon = "1.12"
+capstone = { version = "0.14", default-features = false, features = ["std", "full", "arch_x86"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+pasmatch = { path = "../..", features = ["test-support"] }

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Keep the caller's project directory; -C can select another project.
+set -eu
+pasmatch_script=$0
+while [ -L "$pasmatch_script" ]; do
+    pasmatch_parent=$(dirname "$pasmatch_script")
+    pasmatch_script=$(readlink "$pasmatch_script")
+    case "$pasmatch_script" in /*) ;; *) pasmatch_script=$pasmatch_parent/$pasmatch_script ;; esac
+done
+PASMATCH_HOME=${PASMATCH_HOME:-$(CDPATH='' cd -- "$(dirname -- "$pasmatch_script")" && pwd)}
+export PASMATCH_HOME
+pasmatch_binary=${PASMATCH_BIN:-${CARGO_TARGET_DIR:-$PASMATCH_HOME/target}/release/pasmatch}
+if [ ! -x "$pasmatch_binary" ]; then
+    echo "Build the CLI: cargo build --manifest-path $PASMATCH_HOME/Cargo.toml --locked --release --bin pasmatch" >&2
+    exit 127
+fi
+exec "$pasmatch_binary" "$@"

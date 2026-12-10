@@ -1,0 +1,28 @@
+[package]
+name = "pasmatch-cli"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+repository = "https://github.com/pakompom/pasmatch"
+license.workspace = true
+
+[dependencies]
+pasmatch = { path = "../.." }
+anyhow = "1"
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+sha2 = "0.10"
+encoding_rs = "0.8"
+regex = "1"
+toml = "0.9"
+pasmatch-compare = { path = "../compare" }
+pasmatch-fpc = { path = "../fpc" }
+pasmatch-tools = { path = "../tools" }
+
+[[bin]]
+name = "pasmatch"
+path = "src/main.rs"
+
+[lints]
+workspace = true

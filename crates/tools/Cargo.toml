@@ -1,0 +1,24 @@
+[package]
+name = "pasmatch-tools"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+publish = false
+repository = "https://github.com/pakompom/pasmatch"
+license.workspace = true
+
+[dependencies]
+pasmatch = { path = "../.." }
+anyhow = "1"
+capstone = { version = "0.14", default-features = false, features = ["std", "full", "arch_x86"] }
+encoding_rs = "0.8"
+goblin = { version = "0.9.3", default-features = false, features = ["std", "pe32", "pe64", "endian_fd"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[dev-dependencies]
+pasmatch = { path = "../..", features = ["test-support"] }
+
+[lints]
+workspace = true

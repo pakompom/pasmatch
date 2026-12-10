@@ -1,0 +1,4 @@
+# Configuration for IDAPython and resource adapters. The toolchain is Cargo.
+[tool.ruff]
+cache-dir = ".local/ruff-cache"
+line-length = 120
