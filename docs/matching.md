@@ -40,6 +40,46 @@ For partial recovery, keep explicit stub bodies, `@unrecovered` and `@scaffold`
 markers, and the known portions of `@partial` types. The report distinguishes
 those bodies from recovered code, as described in [Pascal annotations](declarations.md).
 
+## Named programs
+
+Use `--program` to compare an [additional executable](project.md#additional-programs)
+with its original before you have a reviewed native index.
+
+```sh
+pasmatch match --program viewer --all
+pasmatch match --program viewer --existing TViewerForm
+pasmatch match --program viewer --existing -v
+```
+
+The first command builds the program. The others reuse the last build
+and show individual routines. Filter by part of a unit or routine name
+or by a hexadecimal native address. Use `-v` to list all routines.
+Filters leave the totals and whole-file comparison unchanged.
+
+**Whole file** counts identical bytes at the same file offsets, including
+headers, resources, relocations and any overlay. Extra bytes in either file
+count as differences. This comparison is independent of routine discovery.
+
+**Routine candidates** come from the rebuilt MAP file. Each span runs to
+the next public symbol or the end of the unit and includes padding and inline
+data. The matcher uses published methods, program-specific annotations,
+byte patterns and references to locate spans in the original. Addresses in
+shared units belong to the primary program.
+
+- `Raw` spans match byte for byte.
+- `Relinked` spans allow HIGHLOW relocations and external near calls or
+  jumps to change targets. Local offsets, relocation positions and one-to-one
+  address mappings must agree.
+- `Candidate bytes` measures the share of rebuilt routine bytes in those two
+  categories. The `project` subtotal includes program-specific and shared
+  units. The `linked` subtotal adds libraries and compiler helpers.
+- `Original CODE` measures coverage of the original executable section.
+  Overlapping ranges count once. The section can also contain class metadata.
+
+Discovery excludes unit initialization and finalization entries from the
+routine totals. Candidate addresses and boundaries can remain unconfirmed,
+so discovery leaves the verified project report and bindings unchanged.
+
 ## Reading progress
 
 `match --all` refreshes `<cache>/report.json`. The full report can include source

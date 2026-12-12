@@ -3,7 +3,7 @@ use crate::{
     compiler::staging::{self, Bindings},
     compiler::worker::Toolchain,
     pascal::lexer::scan,
-    project::Project,
+    project::{Project, config::Program},
 };
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -442,6 +442,118 @@ pub fn source(
     units: &[PathBuf],
     directory: Option<&Path>,
 ) -> Result<Build> {
+    source_with_program(tc, source, units, directory, None)
+}
+
+/// Compile a named program in its own cache slot, including its private units.
+pub fn program(tc: &Toolchain, program: &Program) -> Result<Build> {
+    program.validate()?;
+    ensure!(
+        program.defines.is_empty() || !tc.no_config,
+        "Program defines require compiler.no_config = false"
+    );
+    let source = tc.root.join(&program.entry);
+    let units: Vec<_> = program.units.iter().map(|dir| tc.root.join(dir)).collect();
+    tc.start()?;
+    source_with_program(tc, &source, &units, None, Some(program))
+}
+
+fn stage_directory(
+    tc: &Toolchain,
+    dir: &Path,
+    target: &Path,
+    vendor: &BTreeMap<PathBuf, Vec<u8>>,
+) -> Result<()> {
+    for file in fs::read_dir(dir).with_context(|| format!("Reading {}", dir.display()))? {
+        let file = file?.path();
+        if file.extension().is_some_and(|ext| {
+            ["pas", "inc", "res", "dfm", "obj"]
+                .iter()
+                .any(|e| ext.eq_ignore_ascii_case(e))
+        }) && file.is_file()
+        {
+            let dest = target.join(file.file_name().unwrap());
+            // Cached vendor files have already been encoded for DCC32.
+            if vendor.contains_key(&dest) && file.canonicalize()? == dest {
+                continue;
+            }
+            stage_asset(tc, &file, &dest)?;
+        }
+    }
+    Ok(())
+}
+
+/// Derive resources from the current program sources, never from a previous build.
+fn form_directives(dir: &Path) -> Result<String> {
+    let mut forms = BTreeSet::new();
+    let mut units = BTreeSet::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if !path.is_file() {
+            continue;
+        }
+        if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("pas"))
+        {
+            units.insert(path.file_stem().unwrap().to_string_lossy().to_lowercase());
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("dfm"))
+        {
+            forms.insert(path);
+        }
+    }
+    let mut text = String::new();
+    for form in forms {
+        if units.contains(&form.file_stem().unwrap().to_string_lossy().to_lowercase()) {
+            continue;
+        }
+        let name = form
+            .file_name()
+            .and_then(|s| s.to_str())
+            .context("Non-UTF-8 form filename")?;
+        ensure!(
+            !name.contains(['{', '}', '\'', '\r', '\n', '\\', ':', '*']),
+            "Invalid form resource name {name:?}"
+        );
+        if name.contains(char::is_whitespace) {
+            text.push_str(&format!("{{$R '{name}'}}\n"));
+        } else {
+            text.push_str(&format!("{{$R {name}}}\n"));
+        }
+    }
+    Ok(text)
+}
+
+fn stage_program(tc: &Toolchain, source: &Path, entry: &Path, program: &Program) -> Result<()> {
+    let target = entry.parent().unwrap();
+    let dir = source.parent().unwrap();
+    // Keep program-local units and resources ahead of shared and vendor sources.
+    stage_directory(tc, dir, target, &BTreeMap::new())?;
+    let cfg = if program.defines.is_empty() {
+        String::new()
+    } else {
+        format!("-D{}\n", program.defines.join(";"))
+    };
+    write(
+        &entry.with_extension("cfg"),
+        &source_bytes(tc, cfg.as_bytes())?,
+    )?;
+    if let Some(include) = &program.forms_include {
+        let text = form_directives(dir)?;
+        write(&target.join(include), &source_bytes(tc, text.as_bytes())?)?;
+    }
+    Ok(())
+}
+
+fn source_with_program(
+    tc: &Toolchain,
+    source: &Path,
+    units: &[PathBuf],
+    directory: Option<&Path>,
+    program: Option<&Program>,
+) -> Result<Build> {
     let source = source.canonicalize()?;
     let heading = scan(&fs::read_to_string(&source)?, &source.to_string_lossy())?;
     let extension = if heading
@@ -476,22 +588,11 @@ pub fn source(
     if source != entry || tc.source_encoding.is_some() || tc.source_crlf {
         write(&entry, &source_bytes(tc, &fs::read(&source)?)?)?;
     }
-    for dir in std::iter::once(source.parent().unwrap()).chain(units.iter().map(PathBuf::as_path)) {
-        for file in fs::read_dir(dir)? {
-            let file = file?.path();
-            if file
-                .extension()
-                .is_some_and(|e| e == "pas" || e == "inc" || e == "res" || e == "dfm")
-            {
-                let dest = target.join(file.file_name().unwrap());
-                // Cached vendor files have already been encoded for DCC32.
-                // Fresh UTF-8 sources below replace them after input staging.
-                if file.canonicalize()? == dest && vendor.contains_key(&dest) {
-                    continue;
-                }
-                stage_asset(tc, &file, &dest)?;
-            }
-        }
+    if program.is_none() {
+        stage_directory(tc, source.parent().unwrap(), &target, &vendor)?;
+    }
+    for dir in units {
+        stage_directory(tc, dir, &target, &vendor)?;
     }
     for name in tc.vendor_source_aliases.keys() {
         ensure!(
@@ -528,6 +629,9 @@ pub fn source(
         } else {
             write(&path, &bytes)?;
         }
+    }
+    if let Some(program) = program {
+        stage_program(tc, &source, &entry, program)?;
     }
     if let Some(reference) = &tc.form_resources {
         crate::native::dfm::stage_directives(&target, reference)?;
@@ -667,6 +771,70 @@ pub fn project_in(
         compilation,
         bindings: sources.bindings,
     })
+}
+
+#[cfg(test)]
+mod program_tests {
+    use super::*;
+
+    #[test]
+    fn stages_private_units_defines_and_unclaimed_forms_under_the_build_lock() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("pasmatch-program-{}", std::process::id()));
+        let local = root.join("tools");
+        let shared = root.join("shared");
+        fs::create_dir_all(&local)?;
+        fs::create_dir_all(&shared)?;
+        fs::write(
+            root.join("project.toml"),
+            "[project]\ncache='cache'\n[compiler]\nexecutable='dcc32.exe'\nwine='/usr/bin/true'\nno_config=false\nsource_crlf=true\n",
+        )?;
+        let tc = Toolchain::load(&root, None)?;
+        let mut settings = Program {
+            entry: "tools/Tool.dpr".into(),
+            binary: "game/Tool.exe".into(),
+            worker: None,
+            units: vec!["shared".into()],
+            defines: vec!["TOOL".into(), "EXTRA_LOG".into()],
+            forms_include: Some("Forms.inc".into()),
+        };
+        let source = tc.root.join(&settings.entry);
+        fs::write(&source, "program Tool; begin end.")?;
+        fs::write(shared.join("View.pas"), "shared")?;
+        fs::write(shared.join("Shared.dfm"), "shared form")?;
+        fs::write(local.join("View.pas"), "private")?;
+        for name in ["Zed.dfm", "view.dfm", "First.dfm"] {
+            fs::write(local.join(name), "form")?;
+        }
+        let target = tc.cache.join("build/Tool");
+        fs::create_dir_all(&target)?;
+        let entry = target.join("Tool.dpr");
+        let lock = File::create(target.join("compiler.lock"))?;
+        lock.try_lock()?;
+        assert!(source_with_program(&tc, &source, &[], None, Some(&settings)).is_err());
+        assert!(!entry.with_extension("cfg").exists());
+        assert!(!target.join("Forms.inc").exists());
+        stage_directory(&tc, &shared, &target, &BTreeMap::new())?;
+        stage_program(&tc, &source, &entry, &settings)?;
+        assert_eq!(fs::read(target.join("View.pas"))?, b"private");
+        assert_eq!(
+            fs::read(entry.with_extension("cfg"))?,
+            b"-DTOOL;EXTRA_LOG\r\n"
+        );
+        assert_eq!(
+            fs::read(target.join("Forms.inc"))?,
+            b"{$R First.dfm}\r\n{$R Zed.dfm}\r\n"
+        );
+
+        // A newly recovered unit now links its own resource.
+        fs::write(local.join("First.pas"), "unit First;")?;
+        settings.defines.clear();
+        stage_program(&tc, &source, &entry, &settings)?;
+        assert_eq!(fs::read(target.join("Forms.inc"))?, b"{$R Zed.dfm}\r\n");
+        assert!(fs::read(entry.with_extension("cfg"))?.is_empty());
+        drop(lock);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

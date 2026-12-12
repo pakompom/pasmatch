@@ -94,6 +94,9 @@ enum Command {
     },
     /// Compile the complete reconstruction project.
     Build {
+        /// Build a named entry from [programs] with the project's shared units.
+        #[arg(long)]
+        program: Option<String>,
         #[arg(long)]
         worker: Option<String>,
     },
@@ -137,6 +140,12 @@ enum Command {
     /// Compare native bytes, instructions and semantic signals.
     Match {
         source: Vec<String>,
+        /// Discover candidate matches for a named program without a native index.
+        #[arg(long, conflicts_with_all = ["fpc", "refresh_stock"])]
+        program: Option<String>,
+        /// Compare the last named program build without invoking the compiler.
+        #[arg(long, requires = "program")]
+        existing: bool,
         #[arg(long, conflicts_with = "source")]
         all: bool,
         /// Compare named i386 ELF routines using the project's [fpc] settings.
@@ -274,6 +283,13 @@ fn csv(path: &Path, rows: &[Value], fields: &[&str], hex: &[&str]) -> Result<()>
     fs::write(path, text)?;
     Ok(())
 }
+fn named_program(root: &Path, name: &str) -> Result<pasmatch::project::config::Program> {
+    pasmatch::project::config::ProjectConfig::read(root)?
+        .programs
+        .remove(name)
+        .with_context(|| format!("Unknown program {name} in project.toml"))
+}
+
 pub fn run(root: &Path, args: &[String]) -> Result<i32> {
     let cli = Cli::parse_from(std::iter::once("pasmatch".to_string()).chain(args.iter().cloned()));
     let root = cli.project.as_deref().unwrap_or(root);
@@ -375,10 +391,15 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
                 Ok(1)
             }
         }
-        Command::Build { worker } => {
-            let mut p = Project::open(root)?;
-            let tc = Toolchain::load(root, worker.as_deref())?;
-            let r = build::project(&mut p, &tc)?.compilation;
+        Command::Build { worker, program } => {
+            let r = if let Some(name) = program {
+                let program = named_program(root, &name)?;
+                let tc = Toolchain::load(root, worker.or(program.worker.clone()).as_deref())?;
+                build::program(&tc, &program)?
+            } else {
+                let tc = Toolchain::load(root, worker.as_deref())?;
+                build::project(&mut Project::open(root)?, &tc)?.compilation
+            };
             println!(
                 "{}\nCompiler request {:.3}s; {}",
                 r.output,
@@ -447,6 +468,54 @@ pub fn run(root: &Path, args: &[String]) -> Result<i32> {
             }
             println!("Compile {:.3}s; {}", r.seconds, r.log.display());
             Ok(r.status)
+        }
+        Command::Match {
+            program: Some(name),
+            existing,
+            source,
+            verbose,
+            details,
+            worker,
+            ..
+        } => {
+            let program = named_program(root, &name)?;
+            let worker = worker.or(program.worker.clone());
+            let binary = root.join(&program.binary);
+            ensure!(binary.is_file(), "Missing original {}", binary.display());
+            let (dir, image, map) = if existing {
+                let stem = program.entry.file_stem().context("Missing program name")?;
+                let config = pasmatch::project::config::ProjectConfig::read(root)?;
+                let cache = root.join(config.project.cache.context("Missing project cache")?);
+                let dir = pasmatch::compiler::worker::worker_cache(&cache, worker.as_deref())?
+                    .join("build")
+                    .join(stem);
+                let lock = fs::File::open(dir.join("compiler.lock"))
+                    .with_context(|| format!("Build {name} before using --existing"))?;
+                lock.try_lock_shared().context("Program is being rebuilt")?;
+                let path = dir.join(stem);
+                let image = fs::read(path.with_extension("exe"))
+                    .with_context(|| format!("Build {name} before using --existing"))?;
+                let map = fs::read_to_string(path.with_extension("map"))?;
+                (dir, image, map)
+            } else {
+                let tc = Toolchain::load(root, worker.as_deref())?;
+                let build = build::program(&tc, &program)?;
+                if build.status != 0 {
+                    eprintln!("{}", build.output);
+                    return Ok(build.status);
+                }
+                (build.directory, build.image_data, build.map_data)
+            };
+            pasmatch::matching::discovery::report(
+                root,
+                &program,
+                &dir,
+                image,
+                &map,
+                &source,
+                verbose || details,
+            )?;
+            Ok(0)
         }
         Command::Match {
             fpc: true,

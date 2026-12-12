@@ -28,7 +28,7 @@ pub(super) struct ImportBody {
     pub reference_address: u32,
 }
 
-fn physical_thunks(image: &Image) -> BTreeMap<Import, Vec<u32>> {
+pub(super) fn physical_thunks(image: &Image) -> BTreeMap<Import, Vec<u32>> {
     let mut identities = BTreeMap::<_, Vec<_>>::new();
     // The instruction is FF 25 followed by a relocated absolute IAT address.
     // Consider every such jump, including possible duplicates absent from MAP.

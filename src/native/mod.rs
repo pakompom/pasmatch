@@ -6,5 +6,6 @@ pub mod image;
 mod image_analysis;
 pub mod index;
 pub mod intervals;
+pub mod published;
 pub mod resources;
 pub mod x86;

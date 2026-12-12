@@ -34,6 +34,37 @@ units share the tree. These paths are relative to `project.source`.
 `project.database` selects an IDA database. `project.bindings` selects an address
 overlay produced by `pasmatch compare bindings` for a different native target.
 
+## Additional programs
+
+Use a named program when several Delphi entry points share units. Paths
+are relative to the project root. If you use `defines`, set `no_config = false`
+in the existing `[compiler]` section so Delphi reads the generated CFG file.
+
+```toml
+[programs.viewer]
+entry = "apps/viewer/Viewer.dpr"
+binary = "game/Viewer.exe"
+units = ["source/framework", "source/common"]
+defines = ["VIEWER"]
+forms_include = "ViewerForms.inc"
+```
+
+`pasmatch build --program viewer` stages the shared directories in order.
+The DPR directory takes precedence for program-specific units and assets.
+The DPR filename determines the output directory, here `<cache>/build/Viewer/`.
+
+Two optional settings control forms and compiler selection.
+
+- `forms_include` generates resource directives for DFMs in the DPR directory
+  without a matching Pascal unit. Include the file with `{$I ViewerForms.inc}`
+  in the DPR, or omit this setting if every form has a unit.
+- `worker` selects a configured compiler variant. Named workers store builds
+  under `<cache>/workers/<worker>/build/`. The `--worker` flag overrides this
+  selection, including when reusing a build with `--existing`.
+
+Use [candidate discovery](matching.md#named-programs) for an additional
+binary that lacks a reviewed native index.
+
 ## Compiler and runner
 
 `compiler.executable` and `compiler.library` select DCC32 and its libraries.

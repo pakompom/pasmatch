@@ -129,14 +129,14 @@ struct Handlers {
     typed_exception: BTreeSet<u32>,
 }
 
-struct CaseTable {
-    routine: u32,
-    dispatch: u32,
-    layout: CaseLayout,
+pub(super) struct CaseTable {
+    pub(super) routine: u32,
+    pub(super) dispatch: u32,
+    pub(super) layout: CaseLayout,
 }
 
 impl CaseTable {
-    fn catalog(catalog: &crate::project::library::Library) -> Result<Vec<Self>> {
+    pub(super) fn catalog(catalog: &crate::project::library::Library) -> Result<Vec<Self>> {
         let mut seen = BTreeSet::new();
         catalog
             .stock_case_tables

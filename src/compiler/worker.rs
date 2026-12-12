@@ -97,6 +97,15 @@ pub fn worker_name(name: Option<&str>) -> Result<String> {
     );
     Ok(name)
 }
+pub fn worker_cache(project_cache: &Path, name: Option<&str>) -> Result<PathBuf> {
+    let worker = worker_name(name)?;
+    Ok(if worker == "default" {
+        project_cache.to_path_buf()
+    } else {
+        project_cache.join("workers").join(worker)
+    })
+}
+
 pub fn winpath(path: &Path) -> String {
     format!("Z:{}", path.to_string_lossy().replace('/', "\\"))
 }
@@ -147,11 +156,7 @@ impl Toolchain {
         let mut settings = config.compiler;
         let worker = worker_name(name)?;
         let project_cache = root.join(config.project.cache.context("cache path missing")?);
-        let cache = if worker == "default" {
-            project_cache.clone()
-        } else {
-            project_cache.join("workers").join(&worker)
-        };
+        let cache = worker_cache(&project_cache, Some(&worker))?;
         let variant = settings.workers.get(&worker).unwrap_or(&settings.variant);
         let compiler = expand(
             &root,
@@ -631,9 +636,16 @@ mod tests {
 
     #[test]
     fn names_are_scoped() {
+        let cache = Path::new("cache");
+        assert_eq!(worker_cache(cache, Some("default")).unwrap(), cache);
+        assert_eq!(
+            worker_cache(cache, Some("tools")).unwrap(),
+            cache.join("workers").join("tools")
+        );
         assert!(worker_name(Some("a")).is_ok());
         for name in ["../a", "", "A", "-x", "a/b"] {
             assert!(worker_name(Some(name)).is_err());
+            assert!(worker_cache(cache, Some(name)).is_err());
         }
     }
 }

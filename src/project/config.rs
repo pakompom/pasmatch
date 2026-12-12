@@ -1,5 +1,5 @@
 //! The project manifest shared by source discovery, compiler hosts and matching.
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
@@ -11,9 +11,105 @@ use std::{
 #[serde(default)]
 pub struct ProjectConfig {
     pub project: Paths,
+    #[serde(
+        deserialize_with = "programs",
+        skip_serializing_if = "BTreeMap::is_empty"
+    )]
+    pub programs: BTreeMap<String, Program>,
     pub compiler: CompilerSettings,
     pub target: Target,
     pub analysis: Analysis,
+}
+
+/// An additional Delphi program sharing the project's compiler and vendor units.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Program {
+    pub entry: PathBuf,
+    pub binary: PathBuf,
+    pub worker: Option<String>,
+    #[serde(default)]
+    pub units: Vec<PathBuf>,
+    #[serde(default)]
+    pub defines: Vec<String>,
+    pub forms_include: Option<PathBuf>,
+}
+
+fn program_name(name: &str) -> bool {
+    name.as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_alphanumeric)
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+impl Program {
+    pub(crate) fn validate(&self) -> Result<()> {
+        ensure!(
+            self.entry
+                .extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("dpr"))
+                && self
+                    .entry
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(program_name),
+            "Expected a named .dpr entry, got {}",
+            self.entry.display()
+        );
+        for path in std::iter::once(&self.entry).chain(&self.units) {
+            ensure!(
+                !path.as_os_str().is_empty() && path.is_relative(),
+                "Expected a project-relative source path, got {}",
+                path.display()
+            );
+        }
+        ensure!(
+            !self.binary.as_os_str().is_empty(),
+            "Missing program binary"
+        );
+        for symbol in &self.defines {
+            ensure!(
+                symbol
+                    .as_bytes()
+                    .first()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+                    && symbol
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'_'),
+                "Invalid Pascal conditional symbol {symbol:?}"
+            );
+        }
+        if let Some(name) = &self.forms_include {
+            ensure!(
+                name.file_name() == Some(name.as_os_str())
+                    && name
+                        .extension()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("inc"))
+                    && name
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(program_name),
+                "Expected a .inc filename for forms_include, got {}",
+                name.display()
+            );
+        }
+        Ok(())
+    }
+}
+
+fn programs<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<BTreeMap<String, Program>, D::Error> {
+    use serde::de::Error;
+    let programs = BTreeMap::<String, Program>::deserialize(deserializer)?;
+    for (name, program) in &programs {
+        if !program_name(name) {
+            return Err(D::Error::custom(format!("Invalid program name {name:?}")));
+        }
+        program.validate().map_err(D::Error::custom)?;
+    }
+    Ok(programs)
 }
 
 impl ProjectConfig {
@@ -139,6 +235,51 @@ impl ImplementationTypes {
                 .file_stem()
                 .and_then(|s| s.to_str())
                 .is_some_and(|stem| units.iter().any(|u| u.eq_ignore_ascii_case(stem))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn named_programs_leave_the_primary_program_unchanged() -> Result<()> {
+        let legacy = "[project]\nprogram = 'Main.dpr'\n";
+        assert!(toml::from_str::<ProjectConfig>(legacy)?.programs.is_empty());
+        let config: ProjectConfig = toml::from_str(&format!(
+            "{legacy}
+            [programs.test-tool]
+            worker = 'tools'
+            entry = 'tools/Utility.dpr'
+            binary = 'game/Utility.exe'
+        "
+        ))?;
+        assert_eq!(config.project.program.as_deref(), Some("Main.dpr"));
+        let utility = &config.programs["test-tool"];
+        assert_eq!(utility.worker.as_deref(), Some("tools"));
+        assert_eq!(utility.entry, Path::new("tools/Utility.dpr"));
+        assert!(utility.units.is_empty() && utility.defines.is_empty());
+        assert!(utility.forms_include.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_program_names_and_compiler_inputs() {
+        let valid = "[programs.tool]\nentry = 'Tool.dpr'\nbinary = 'Tool.exe'\n";
+        for manifest in [
+            valid.replace("programs.tool", "programs.'../other'"),
+            valid.replace("Tool.dpr", "Tool.pas"),
+            valid.replace("Tool.dpr", "/absolute/Tool.dpr"),
+            format!("{valid}defines = ['NAME;EXTRA']"),
+            format!("{valid}defines = ['1NAME']"),
+            format!("{valid}forms_include = '../Outside.inc'"),
+            format!("{valid}forms_include = 'Tool.dpr'"),
+        ] {
+            assert!(
+                toml::from_str::<ProjectConfig>(&manifest).is_err(),
+                "{manifest}"
+            );
         }
     }
 }

@@ -2330,6 +2330,7 @@ mod proof_tests {
     }
 }
 
+pub mod discovery;
 mod literals;
 pub mod report;
 pub mod session;

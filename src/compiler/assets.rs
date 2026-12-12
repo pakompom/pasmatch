@@ -13,7 +13,9 @@ pub(crate) fn collect(root: &Path) -> Result<BTreeMap<PathBuf, PathBuf>> {
             if path.is_dir() {
                 visit(&path, assets)?;
             } else if path.extension().is_some_and(|extension| {
-                ["res", "dfm", "inc", "obj"]
+                // The worker fingerprints resource directives in both branches
+                // of platform conditionals, including Lazarus forms on Windows.
+                ["res", "dfm", "lfm", "inc", "obj"]
                     .iter()
                     .any(|e| extension.eq_ignore_ascii_case(e))
             }) {
@@ -42,4 +44,20 @@ pub(crate) fn collect(root: &Path) -> Result<BTreeMap<PathBuf, PathBuf>> {
     let mut assets = BTreeMap::new();
     visit(root, &mut assets)?;
     Ok(assets.into_values().collect())
+}
+
+#[test]
+fn collects_both_form_formats_for_conditional_resources() -> Result<()> {
+    let root = std::env::temp_dir().join(format!("pasmatch-forms-{}", std::process::id()));
+    let source = root.join("game");
+    fs::create_dir_all(&source)?;
+    for name in ["Main.dfm", "Main.lfm"] {
+        fs::write(source.join(name), "object Main: TMainForm\nend\n")?;
+    }
+    let assets = collect(&root)?;
+    for name in ["Main.dfm", "Main.lfm"] {
+        assert_eq!(assets[Path::new(name)], source.join(name));
+    }
+    fs::remove_dir_all(root)?;
+    Ok(())
 }
