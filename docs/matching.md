@@ -72,7 +72,9 @@ shared units belong to the primary program.
   address mappings must agree.
 - `Candidate bytes` measures the share of rebuilt routine bytes in those two
   categories. The `project` subtotal includes program-specific and shared
-  units. The `linked` subtotal adds libraries and compiler helpers.
+  units. A vendor implementation counts as library code even when a shared
+  unit declares its symbols. Program-specific units take precedence over both.
+  The `linked` subtotal adds libraries and compiler helpers.
 - `Original CODE` measures coverage of the original executable section.
   Overlapping ranges count once. The section can also contain class metadata.
 

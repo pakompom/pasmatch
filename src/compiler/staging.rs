@@ -3,7 +3,7 @@ use crate::pascal::model::DeclKind;
 use crate::pascal::types::{Callable, TypeExpr};
 use crate::{
     pascal::{model::Decl, render},
-    project::Project,
+    project::{Project, config::CompilerSettings},
     util::write_changed,
 };
 use anyhow::{Context, Result, ensure};
@@ -195,6 +195,12 @@ pub(crate) fn project_library_units(project: &Project) -> (BTreeSet<String>, BTr
             }
         }
     }
+    let staged = vendor_unit_names(&project.root, &project.settings.compiler);
+    library_units.extend(staged.iter().cloned());
+    (library_units, staged)
+}
+
+pub(crate) fn vendor_unit_names(root: &Path, compiler: &CompilerSettings) -> BTreeSet<String> {
     fn vendor_units(path: &Path, units: &mut BTreeSet<String>) {
         let Ok(entries) = std::fs::read_dir(path) else {
             return;
@@ -213,16 +219,14 @@ pub(crate) fn project_library_units(project: &Project) -> (BTreeSet<String>, BTr
         }
     }
     let mut staged = BTreeSet::new();
-    let compiler = &project.settings.compiler;
     for path in compiler
         .vendor_sources
         .iter()
         .chain(&compiler.raw_vendor_sources)
     {
-        vendor_units(&project.root.join(path), &mut staged);
+        vendor_units(&root.join(path), &mut staged);
     }
-    library_units.extend(staged.iter().cloned());
-    (library_units, staged)
+    staged
 }
 
 pub(crate) fn routine_anchor(d: &Decl, anchor: &str) -> Result<String> {

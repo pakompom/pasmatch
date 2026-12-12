@@ -52,6 +52,13 @@ fn binary_asset(path: &Path, bytes: &[u8]) -> bool {
             && bytes.starts_with(&[0, 0, 0, 0, 32, 0, 0, 0])
 }
 
+fn is_compiler_input(path: &Path) -> bool {
+    super::assets::is_asset(path)
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("pas"))
+}
+
 fn vendor_sources<'a>(
     target: &Path,
     roots: impl IntoIterator<Item = (Option<&'a Toolchain>, &'a Path)>,
@@ -66,11 +73,7 @@ fn vendor_sources<'a>(
             let path = entry?.path();
             if path.is_dir() {
                 visit(encoding, &path, target, seen)?;
-            } else if path.extension().is_some_and(|e| {
-                ["pas", "inc", "res", "dfm", "obj"]
-                    .iter()
-                    .any(|x| e.eq_ignore_ascii_case(x))
-            }) {
+            } else if is_compiler_input(&path) {
                 let bytes = fs::read(&path)?;
                 let bytes = if let Some(tc) = encoding.filter(|_| !binary_asset(&path, &bytes)) {
                     source_bytes(tc, &bytes)
@@ -466,12 +469,7 @@ fn stage_directory(
 ) -> Result<()> {
     for file in fs::read_dir(dir).with_context(|| format!("Reading {}", dir.display()))? {
         let file = file?.path();
-        if file.extension().is_some_and(|ext| {
-            ["pas", "inc", "res", "dfm", "obj"]
-                .iter()
-                .any(|e| ext.eq_ignore_ascii_case(e))
-        }) && file.is_file()
-        {
+        if is_compiler_input(&file) && file.is_file() {
             let dest = target.join(file.file_name().unwrap());
             // Cached vendor files have already been encoded for DCC32.
             if vendor.contains_key(&dest) && file.canonicalize()? == dest {
@@ -801,6 +799,7 @@ mod program_tests {
         fs::write(&source, "program Tool; begin end.")?;
         fs::write(shared.join("View.pas"), "shared")?;
         fs::write(shared.join("Shared.dfm"), "shared form")?;
+        fs::write(shared.join("Shared.lfm"), "conditional resource")?;
         fs::write(local.join("View.pas"), "private")?;
         for name in ["Zed.dfm", "view.dfm", "First.dfm"] {
             fs::write(local.join(name), "form")?;
@@ -816,6 +815,10 @@ mod program_tests {
         stage_directory(&tc, &shared, &target, &BTreeMap::new())?;
         stage_program(&tc, &source, &entry, &settings)?;
         assert_eq!(fs::read(target.join("View.pas"))?, b"private");
+        assert_eq!(
+            fs::read(target.join("Shared.lfm"))?,
+            b"conditional resource"
+        );
         assert_eq!(
             fs::read(entry.with_extension("cfg"))?,
             b"-DTOOL;EXTRA_LOG\r\n"

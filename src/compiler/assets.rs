@@ -6,19 +6,23 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) fn is_asset(path: &Path) -> bool {
+    // The worker fingerprints resource directives in both branches
+    // of platform conditionals, including Lazarus forms on Windows.
+    path.extension().is_some_and(|extension| {
+        ["res", "dfm", "lfm", "inc", "obj"]
+            .iter()
+            .any(|e| extension.eq_ignore_ascii_case(e))
+    })
+}
+
 pub(crate) fn collect(root: &Path) -> Result<BTreeMap<PathBuf, PathBuf>> {
     fn visit(root: &Path, assets: &mut BTreeMap<String, (PathBuf, PathBuf)>) -> Result<()> {
         for entry in fs::read_dir(root)? {
             let path = entry?.path();
             if path.is_dir() {
                 visit(&path, assets)?;
-            } else if path.extension().is_some_and(|extension| {
-                // The worker fingerprints resource directives in both branches
-                // of platform conditionals, including Lazarus forms on Windows.
-                ["res", "dfm", "lfm", "inc", "obj"]
-                    .iter()
-                    .any(|e| extension.eq_ignore_ascii_case(e))
-            }) {
+            } else if is_asset(&path) {
                 let name = PathBuf::from(path.file_name().unwrap());
                 if ["RecoveredUnits.inc", "RecoveredExports.inc"]
                     .iter()

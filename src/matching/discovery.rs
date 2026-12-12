@@ -1,6 +1,7 @@
 //! Candidate discovery before a program has reviewed native ranges and bindings.
 //! Keep these hypotheses out of the verified project report and symbol catalog.
 use crate::{
+    compiler::staging::vendor_unit_names,
     native::{
         dccmap::{MapFile, Symbol},
         flow,
@@ -8,7 +9,7 @@ use crate::{
         intervals, published, resources,
         x86::Decoder,
     },
-    project::config::Program,
+    project::config::{Program, ProjectConfig},
 };
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -645,9 +646,15 @@ struct Sources {
 impl Sources {
     fn load(root: &Path, p: &Program, staged: &Path) -> Result<Self> {
         let mut sources = Self::default();
+        // Vendor implementations replace shared declarations during staging.
+        // Program-local units are staged last and take precedence over both.
+        let vendors = vendor_unit_names(root, &ProjectConfig::read(root)?.compiler);
         for dir in &p.units {
             for path in fs::read_dir(root.join(dir))? {
                 let path = path?.path();
+                if !path.is_file() {
+                    continue;
+                }
                 let name = path
                     .file_stem()
                     .unwrap()
@@ -661,6 +668,7 @@ impl Sources {
                 } else if path
                     .extension()
                     .is_some_and(|e| e.eq_ignore_ascii_case("pas"))
+                    && !vendors.contains(&name)
                 {
                     sources.shared.insert(name);
                 }
@@ -1064,6 +1072,42 @@ pub fn report(
 mod tests {
     use super::*;
     const BASE: u32 = 0x401000;
+
+    #[test]
+    fn shared_declarations_do_not_claim_vendor_code() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("pasmatch-discovery-{}", std::process::id()));
+        for dir in ["shared", "private", "vendor/nested", "raw"] {
+            fs::create_dir_all(root.join(dir))?;
+        }
+        fs::write(
+            root.join("project.toml"),
+            r#"
+            [compiler]
+            vendor_sources = ["vendor"]
+            raw_vendor_sources = ["raw"]
+            [programs.tool]
+            entry = "private/Tool.dpr"
+            binary = "tool.exe"
+            units = ["shared"]
+        "#,
+        )?;
+        for path in [
+            "shared/Audio.pas",
+            "vendor/nested/audio.pas",
+            "shared/Text.pas",
+            "raw/Text.pas",
+            "shared/Game.pas",
+            "private/Text.pas",
+        ] {
+            fs::write(root.join(path), "")?;
+        }
+        let config = ProjectConfig::read(&root)?;
+        let sources = Sources::load(&root, &config.programs["tool"], &root.join("private"))?;
+        assert_eq!(sources.shared, HashSet::from(["game".into()]));
+        assert_eq!(sources.local, HashSet::from(["tool".into(), "text".into()]));
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn whole_file_counts_same_offsets_and_unpaired_tails() {
